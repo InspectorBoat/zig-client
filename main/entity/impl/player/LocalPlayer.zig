@@ -27,6 +27,7 @@ sneaking: bool = false,
 
 hotbar_slot: u8 = 0,
 server_hotbar_slot: u8 = 0,
+xp_level: i32 = 0,
 
 pub fn tick(self: *@This(), io: std.Io, game: *Client.Game) !void {
     // tick spectator onground and noclip

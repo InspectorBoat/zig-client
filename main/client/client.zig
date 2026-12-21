@@ -59,6 +59,10 @@ pub const Client = union(enum) {
                     .inventory => std.debug.panic("Inventory action on frame - don't do this! Queue on tick instead!", .{}),
                     .open_screen => std.debug.panic("Screen action on frame - don't do this! Queue on tick instead!", .{}),
                     .close_screen => std.debug.panic("Screen action on frame - don't do this! Queue on tick instead!", .{}),
+                    .menu_button => std.debug.panic("Menu button on frame - don't do this! Queue on tick instead!", .{}),
+                    .char => std.debug.panic("Char input on frame - don't do this! Queue on tick instead!", .{}),
+                    .text_backspace => std.debug.panic("Backspace on frame - don't do this! Queue on tick instead!", .{}),
+                    .sign_row => std.debug.panic("Sign row on frame - don't do this! Queue on tick instead!", .{}),
                 }
             }
         }
@@ -89,7 +93,7 @@ pub const Client = union(enum) {
 
             // Note that it is possible to *open* the inventory
             // and perform another action on the same tick
-            const menu_screen_open = self.world.menu_screen_open;
+            const screen_was_open = self.world.screen != .none;
 
             inputs.cooldown.attack -|= 1;
             inputs.cooldown.auto_use -|= 1;
@@ -148,6 +152,7 @@ pub const Client = union(enum) {
                     .close_screen => try interactions.closeScreen(io, allocator, self),
                     .open_screen => try interactions.openScreen(io, allocator, self),
                     .inventory => |action| {
+                        if (self.world.screen != .container) continue;
                         try interactions.click(
                             io,
                             allocator,
@@ -156,14 +161,70 @@ pub const Client = union(enum) {
                             action,
                         );
                     },
+                    .menu_button => |button| {
+                        if (self.world.screen == .container and button.button_id >= 0) {
+                            const menu = self.world.getMenu();
+                            if (menu.canClickEnchantButton(&self.world.player, @intCast(button.button_id))) {
+                                try interactions.clickMenuButton(io, self, menu.network_id, button.button_id);
+                            }
+                        }
+                    },
+                    .char => |codepoint| {
+                        if (self.world.screen == .sign_editor) {
+                            const editor = &self.world.screen.sign_editor;
+                            var utf8: [4]u8 = undefined;
+                            const n = std.unicode.utf8Encode(codepoint, &utf8) catch continue;
+                            const line = &editor.lines[editor.line];
+                            const len = &editor.lens[editor.line];
+                            if (len.* + n > line.len) continue;
+                            @memcpy(line[len.*..][0..n], utf8[0..n]);
+                            len.* += n;
+                            continue;
+                        }
+                        if (self.world.screen == .container and self.world.menu == .other and self.world.menu.other.kind == .anvil) {
+                            const text = &self.world.screen.container.anvil_text;
+                            var utf8: [4]u8 = undefined;
+                            const n = std.unicode.utf8Encode(codepoint, &utf8) catch continue;
+                            const units: usize = if (codepoint > 0xFFFF) 2 else 1; // Java UTF-16 length
+                            if (text.units + units > 30) continue;
+                            @memcpy(text.buf[text.len..][0..n], utf8[0..n]);
+                            text.len += n;
+                            text.units += units;
+                            try interactions.sendAnvilName(io, allocator, self, text.buf[0..text.len]);
+                        }
+                    },
+                    .text_backspace => {
+                        if (self.world.screen == .sign_editor) {
+                            const editor = &self.world.screen.sign_editor;
+                            const len = &editor.lens[editor.line];
+                            if (len.* > 0) len.* -= 1;
+                        } else if (self.world.screen == .container and self.world.menu == .other and self.world.menu.other.kind == .anvil) {
+                            const text = &self.world.screen.container.anvil_text;
+                            if (text.len > 0) {
+                                var start = text.len - 1;
+                                while (start > 0 and (text.buf[start] & 0xC0) == 0x80) start -= 1;
+                                const codepoint = std.unicode.utf8Decode(text.buf[start..text.len]) catch 0;
+                                text.units -|= if (codepoint > 0xFFFF) 2 else 1;
+                                text.len = start;
+                                try interactions.sendAnvilName(io, allocator, self, text.buf[0..text.len]);
+                            }
+                        }
+                    },
+                    .sign_row => |delta| {
+                        if (self.world.screen == .sign_editor) {
+                            const editor = &self.world.screen.sign_editor;
+                            editor.line = @intCast(@mod(@as(i32, @intCast(editor.line)) + delta, 4));
+                        }
+                    },
                     .rotate => std.debug.panic("Rotated on tick - don't do this! Queue on frame instead", .{}),
                 }
             }
 
-            if (menu_screen_open) {
+            if (screen_was_open) {
                 attack_presses = 0;
                 use_presses = 0;
                 pick_presses = 0;
+                drop_presses = 0;
                 inputs.hand = .{};
                 inputs.movement = .{};
                 inputs.cooldown.attack = 10000;

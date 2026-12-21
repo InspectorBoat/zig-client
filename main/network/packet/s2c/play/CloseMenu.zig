@@ -12,9 +12,11 @@ pub fn decode(allocator: std.mem.Allocator, buffer: *S2C.ReadBuffer) !@This() {
 }
 
 pub fn handleOnMainThread(self: *@This(), io: std.Io, allocator: std.mem.Allocator, game: *Client.Game) !void {
-    _ = io;
     _ = self;
-    // TODO: FREE
+    if (game.world.screen == .sign_editor) {
+        const editor = &game.world.screen.sign_editor;
+        try editor.sendUpdate(io, game);
+    }
     game.world.closeMenu(allocator);
 }
 

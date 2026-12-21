@@ -137,7 +137,8 @@ pub fn handleInputConnecting(_: *const Client.Connecting) void {
 }
 
 var ignore_next_mouse_delta = false;
-pub fn handleInputIngame(io: std.Io, gpa: std.mem.Allocator, game: *const Client.Game, input_queue: *Client.InputQueue) !void {
+
+pub fn handleInputIngame(io: std.Io, gpa: std.mem.Allocator, game: *Client.Game, input_queue: *Client.InputQueue) !void {
     const zone: tracy.Zone = .begin(.{ .name = "Handle input", .src = @src(), .color = .light_blue });
     defer zone.end();
 
@@ -146,7 +147,21 @@ pub fn handleInputIngame(io: std.Io, gpa: std.mem.Allocator, game: *const Client
         switch (event) {
             .key => |key| {
                 if (key.action == .repeat) continue;
-                if (game.world.menu_screen_open) {
+                if (game.world.screen != .none and key.key == .backspace and key.action == .press) {
+                    try input_queue.queueOnTick(gpa, .text_backspace);
+                    continue;
+                }
+                if (game.world.screen == .sign_editor and key.action == .press) {
+                    switch (key.key) {
+                        .up, .down, .enter, .kp_enter => {
+                            const delta: i8 = if (key.key == .up) -1 else 1;
+                            try input_queue.queueOnTick(gpa, .{ .sign_row = delta });
+                            continue;
+                        },
+                        else => {},
+                    }
+                }
+                if (game.world.screen == .container) {
                     switch (key.key) {
                         .one, .two, .three, .four, .five, .six, .seven, .eight, .nine => |num| {
                             if (key.action == .release) continue;
@@ -179,12 +194,18 @@ pub fn handleInputIngame(io: std.Io, gpa: std.mem.Allocator, game: *const Client
                     .tab => if (key.action == .press) {
                         if (window_input.maximized) window_input.window.restore() else window_input.window.maximize();
                     },
-                    .escape => window_input.window.setShouldClose(true),
+                    .escape => if (key.action == .press) {
+                        if (game.world.screen != .none) {
+                            try input_queue.queueOnTick(gpa, .close_screen);
+                        } else {
+                            window_input.window.setShouldClose(true);
+                        }
+                    },
                     .h => if (key.action == .press) {
                         renderer.debug_options.chunk_borders = !renderer.debug_options.chunk_borders;
                     },
                     .e => if (key.action == .press) {
-                        if (game.world.menu_screen_open)
+                        if (game.world.screen != .none)
                             try input_queue.queueOnTick(gpa, .close_screen)
                         else
                             try input_queue.queueOnTick(gpa, .open_screen);
@@ -226,28 +247,103 @@ pub fn handleInputIngame(io: std.Io, gpa: std.mem.Allocator, game: *const Client
             },
             .mouse_button => |button| {
                 if (button.action == .repeat) continue;
-                if (game.world.menu_screen_open) {
-                    if (button.action == .release) continue;
-                    if (button.button != .left and button.button != .right and button.button != .middle) continue;
-                    try input_queue.queueOnTick(gpa, .{
-                        .inventory = gui.onClick(
-                            &game.world,
-                            window_input.mousePosInClipSpace(),
-                            button.button,
-                            window_input.keys.contains(.left_shift),
-                        ),
-                    });
+                const mouse_button: World.Screen.MouseButton = switch (button.button) {
+                    .left => .left,
+                    .right => .right,
+                    .middle => .middle,
+                    else => continue,
+                };
+                if (game.world.screen == .sign_editor) continue;
+                if (game.world.screen == .container) {
+                    const gesture = &game.world.screen.container.gesture;
+                    const cursor_pos = window_input.mousePosInClipSpace();
 
+                    if (button.action == .press) {
+                        if (mouse_button == .left and game.world.menu == .other and
+                            game.world.menu.other.kind == .enchanting_table)
+                        {
+                            if (gui.enchantButtonAt(cursor_pos)) |button_id| {
+                                try input_queue.queueOnTick(gpa, .{ .menu_button = .{ .button_id = button_id } });
+                                continue;
+                            }
+                        }
+                        if (game.world.maybe_cursor_stack != null) {
+                            gesture.drag_mode = switch (mouse_button) {
+                                .left => .split,
+                                .right => .single,
+                                .middle => .duplicate,
+                            };
+                            gesture.drag_button = mouse_button;
+                            try input_queue.queueOnTick(gpa, .{ .inventory = .{ .drag = .{ .begin = gesture.drag_mode.? } } });
+                        } else {
+                            const clicked: ?usize = if (gui.hoveredSlot(&game.world, cursor_pos)) |slot| @backingInt(slot) else null;
+                            const now = glfw.getTime();
+                            const is_double = clicked != null and
+                                clicked.? == (gesture.last_click_slot orelse std.math.maxInt(usize)) and
+                                mouse_button == gesture.last_click_button and
+                                now - gesture.last_click_time < 0.250;
+                            gesture.swallow_release = true;
+                            gesture.pending_collect = if (is_double) clicked else null;
+                            gesture.last_click_slot = clicked;
+                            gesture.last_click_button = mouse_button;
+                            gesture.last_click_time = now;
+                            if (!is_double) {
+                                if (gui.onClick(&game.world, cursor_pos, mouse_button, window_input.keys.contains(.left_shift))) |action|
+                                    try input_queue.queueOnTick(gpa, .{ .inventory = action });
+                            }
+                        }
+                    } else {
+                        if (gesture.swallow_release) {
+                            gesture.swallow_release = false;
+                            if (gesture.pending_collect) |slot| {
+                                try input_queue.queueOnTick(gpa, .{ .inventory = .{ .collect = .{ .slot_index = @fromBackingInt(@intCast(slot)) } } });
+                                gesture.pending_collect = null;
+                            }
+                            continue;
+                        }
+                        if (gesture.drag_mode) |_| {
+                            if (mouse_button != gesture.drag_button) {
+                                gesture.drag_mode = null;
+                                continue;
+                            }
+                            const hovered = gui.hoveredSlot(&game.world, cursor_pos);
+                            if (hovered) |slot| {
+                                try input_queue.queueOnTick(gpa, .{ .inventory = .{ .drag = .{ .add_slot = slot } } });
+                            }
+                            if (hovered == null and !gui.isInsideBackground(&game.world, cursor_pos)) {
+                                // Dropping outside the GUI throws the held stack.
+                                try input_queue.queueOnTick(gpa, .{ .inventory = .{ .click = .{
+                                    .maybe_slot_index = null,
+                                    .count = if (mouse_button == .left) .all else .one_or_half,
+                                } } });
+                            } else {
+                                try input_queue.queueOnTick(gpa, .{ .inventory = .{ .drag = .finish } });
+                            }
+                            gesture.drag_mode = null;
+                            continue;
+                        }
+                        if (game.world.maybe_cursor_stack != null) {
+                            if (gui.onRelease(&game.world, cursor_pos, mouse_button, window_input.keys.contains(.left_shift))) |action|
+                                try input_queue.queueOnTick(gpa, .{ .inventory = action });
+                        }
+                    }
                     continue;
                 }
-                switch (button.button) {
+                switch (mouse_button) {
                     .left => try input_queue.queueOnTick(gpa, .{ .hand = .{ .attack = (button.action == .press) } }),
                     .right => try input_queue.queueOnTick(gpa, .{ .hand = .{ .use = (button.action == .press) } }),
-                    else => {},
+                    .middle => {},
                 }
             },
             .cursor_pos => |cursor_event| {
-                if (game.world.menu_screen_open) continue;
+                if (game.world.screen != .none) {
+                    // Accumulate slots crossed during a click-drag.
+                    if (game.world.screen == .container and game.world.screen.container.gesture.drag_mode != null) {
+                        if (gui.hoveredSlot(&game.world, window_input.mousePosInClipSpace())) |slot|
+                            try input_queue.queueOnTick(gpa, .{ .inventory = .{ .drag = .{ .add_slot = slot } } });
+                    }
+                    continue;
+                }
                 if (ignore_next_mouse_delta) {
                     ignore_next_mouse_delta = false;
                     continue;
@@ -257,6 +353,7 @@ pub fn handleInputIngame(io: std.Io, gpa: std.mem.Allocator, game: *const Client
             .scroll => |scroll| {
                 try input_queue.queueOnTick(gpa, .{ .hand = .{ .scroll = @round(scroll.y) } });
             },
+            .char => |codepoint| try input_queue.queueOnTick(gpa, .{ .char = codepoint }),
             .content_scale => |content_scale| {
                 std.log.scoped(.window).info("content scale: {[x]}x{[y]}", content_scale);
             },
@@ -268,14 +365,14 @@ pub fn handleInputIngame(io: std.Io, gpa: std.mem.Allocator, game: *const Client
         }
     }
 
-    const target: glfw.Window.InputModeCursor = if (game.world.menu_screen_open) .normal else .disabled;
+    const target: glfw.Window.InputModeCursor = if (game.world.screen != .none) .normal else .disabled;
     if (window_input.last_set_mouse_input_mode != target) {
         ignore_next_mouse_delta = true;
         window_input.last_set_mouse_input_mode = target;
         window_input.window.setInputModeCursor(target);
     }
 
-    if (game.world.menu_screen_open) return;
+    if (game.world.screen != .none) return;
 
     try input_queue.queueOnFrame(gpa, .{ .rotate = .round(cursor_delta) });
 }
@@ -310,3 +407,4 @@ pub const Frustum = quarantine.Frustum;
 const Client = main.Client;
 const Events = main.Events;
 const Vector2xy = main.Vector2xy;
+const World = main.World;

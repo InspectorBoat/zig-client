@@ -80,114 +80,147 @@ pub fn bufferInventory(
     }
 }
 
-pub fn onClick(world: *const World, cursor_pos: Vector2xy(f32), button: glfw.MouseButton, shift: bool) Menu.Action {
+const Rect = struct {
+    min: Vector2xy(f32),
+    max: Vector2xy(f32),
+
+    fn contains(self: @This(), cursor_pos: Vector2xy(f32)) bool {
+        return cursor_pos.x >= self.min.x and cursor_pos.x <= self.max.x and
+            cursor_pos.y >= self.min.y and cursor_pos.y <= self.max.y;
+    }
+};
+
+/// Hit-test rectangle for a slot, in the same (aspect-corrected) clip space
+/// that the mouse position is reported in.
+fn slotRect(world: *const World, slot_index: Menu.SlotIndex) Rect {
     const box_size: f32 = 0.11;
     const window_width: f32 = @floatFromInt(render.window_input.window_size.x);
     const window_height: f32 = @floatFromInt(render.window_input.window_size.y);
     const aspect_ratio = window_width / window_height;
+    const aspect_x: f32 = if (aspect_ratio > 1) aspect_ratio else 1;
+    const aspect_y: f32 = if (aspect_ratio < 1) aspect_ratio else 1;
 
-    const menu = world.getMenu();
-
-    for (menu.slots, 0..) |_, i| {
-        const slot_pos = getSlotPosForMenu(menu, @fromBackingInt(@intCast(i)));
-        const min: Vector2xy(f32) = .{
-            .x = (slot_pos.x - box_size / 2) / if (aspect_ratio > 1) aspect_ratio else 1,
-            .y = (slot_pos.y - box_size / 2) * if (aspect_ratio < 1) aspect_ratio else 1,
-        };
-        const max: Vector2xy(f32) = .{
-            .x = (slot_pos.x + box_size / 2) / if (aspect_ratio > 1) aspect_ratio else 1,
-            .y = (slot_pos.y + box_size / 2) * if (aspect_ratio < 1) aspect_ratio else 1,
-        };
-        if (cursor_pos.x >= min.x and cursor_pos.x <= max.x and cursor_pos.y >= min.y and cursor_pos.y <= max.y) {
-            return if (shift) .{
-                .quick_move = .{
-                    .slot_index = @fromBackingInt(@intCast(i)),
-                },
-            } else .{ .click = .{
-                .maybe_slot_index = @fromBackingInt(@intCast(i)),
-                .count = switch (button) {
-                    .left => .all,
-                    .right => .one_or_half,
-                    else => unreachable,
-                },
-            } };
-        }
-    }
-    return .{ .click = .{
-        .maybe_slot_index = null,
-        .count = switch (button) {
-            .left => .all,
-            .right => .one_or_half,
-            else => unreachable,
+    const slot_pos = getSlotPosForMenu(world.getMenu(), slot_index);
+    return .{
+        .min = .{
+            .x = (slot_pos.x - box_size / 2) / aspect_x,
+            .y = (slot_pos.y - box_size / 2) * aspect_y,
         },
-    } };
+        .max = .{
+            .x = (slot_pos.x + box_size / 2) / aspect_x,
+            .y = (slot_pos.y + box_size / 2) * aspect_y,
+        },
+    };
+}
+
+/// The area covered by the open menu's slots. Clicks inside it but not on a
+/// slot are no-ops (vanilla slot -1); clicks outside it drop the cursor stack
+/// (vanilla slot -999).
+pub fn isInsideBackground(world: *const World, cursor_pos: Vector2xy(f32)) bool {
+    const menu = world.getMenu();
+    if (menu.slots.len == 0) return false;
+    var bounds = slotRect(world, @fromBackingInt(0));
+    for (1..menu.slots.len) |i| {
+        const rect = slotRect(world, @fromBackingInt(@intCast(i)));
+        bounds.min.x = @min(bounds.min.x, rect.min.x);
+        bounds.min.y = @min(bounds.min.y, rect.min.y);
+        bounds.max.x = @max(bounds.max.x, rect.max.x);
+        bounds.max.y = @max(bounds.max.y, rect.max.y);
+    }
+    return bounds.contains(cursor_pos);
+}
+
+fn clickCount(button: World.Screen.MouseButton) @FieldType(Menu.Action.Click, "count") {
+    return switch (button) {
+        .right => .one_or_half,
+        else => .all,
+    };
+}
+
+/// Emits the action for a left/right/middle press with an empty cursor. Drags
+/// are armed by the caller in render.zig, so they never reach this function.
+pub fn onClick(world: *const World, cursor_pos: Vector2xy(f32), button: World.Screen.MouseButton, shift: bool) ?Menu.Action {
+    if (hoveredSlot(world, cursor_pos)) |slot| {
+        if (button == .middle) return .{ .clone = .{ .slot_index = slot } };
+        if (shift) return .{ .quick_move = .{ .slot_index = slot } };
+        return .{ .click = .{ .maybe_slot_index = slot, .count = clickCount(button) } };
+    }
+    if (isInsideBackground(world, cursor_pos)) return null;
+    return .{ .click = .{ .maybe_slot_index = null, .count = clickCount(button) } };
 }
 
 pub fn onHotbarKey(world: *const World, cursor_pos: Vector2xy(f32), key: u4) ?Menu.Action {
-    const box_size: f32 = 0.11;
-    const window_width: f32 = @floatFromInt(render.window_input.window_size.x);
-    const window_height: f32 = @floatFromInt(render.window_input.window_size.y);
-    const aspect_ratio = window_width / window_height;
-
-    const menu = world.getMenu();
-
-    for (menu.slots, 0..) |_, i| {
-        const slot_pos = getSlotPosForMenu(menu, @fromBackingInt(@intCast(i)));
-        const min: Vector2xy(f32) = .{
-            .x = (slot_pos.x - box_size / 2) / if (aspect_ratio > 1) aspect_ratio else 1,
-            .y = (slot_pos.y - box_size / 2) * if (aspect_ratio < 1) aspect_ratio else 1,
-        };
-        const max: Vector2xy(f32) = .{
-            .x = (slot_pos.x + box_size / 2) / if (aspect_ratio > 1) aspect_ratio else 1,
-            .y = (slot_pos.y + box_size / 2) * if (aspect_ratio < 1) aspect_ratio else 1,
-        };
-        if (cursor_pos.x >= min.x and cursor_pos.x <= max.x and cursor_pos.y >= min.y and cursor_pos.y <= max.y) {
-            return .{ .hotbar_swap = .{
-                .slot_index = @fromBackingInt(@intCast(i)),
-                .hotbar_slot = key,
-            } };
-        }
+    // Vanilla only swaps with an empty cursor (InventoryMenuScreen.java:533).
+    if (world.maybe_cursor_stack != null) return null;
+    if (hoveredSlot(world, cursor_pos)) |slot| {
+        return .{ .hotbar_swap = .{ .slot_index = slot, .hotbar_slot = key } };
     }
     return null;
 }
 
 pub fn onDropKey(world: *const World, cursor_pos: Vector2xy(f32), all: bool) ?Menu.Action {
-    const box_size: f32 = 0.11;
-    const window_width: f32 = @floatFromInt(render.window_input.window_size.x);
-    const window_height: f32 = @floatFromInt(render.window_input.window_size.y);
-    const aspect_ratio = window_width / window_height;
-
-    const menu = world.getMenu();
-
-    for (menu.slots, 0..) |_, i| {
-        const slot_pos = getSlotPosForMenu(menu, @fromBackingInt(@intCast(i)));
-        const min: Vector2xy(f32) = .{
-            .x = (slot_pos.x - box_size / 2) / if (aspect_ratio > 1) aspect_ratio else 1,
-            .y = (slot_pos.y - box_size / 2) * if (aspect_ratio < 1) aspect_ratio else 1,
-        };
-        const max: Vector2xy(f32) = .{
-            .x = (slot_pos.x + box_size / 2) / if (aspect_ratio > 1) aspect_ratio else 1,
-            .y = (slot_pos.y + box_size / 2) * if (aspect_ratio < 1) aspect_ratio else 1,
-        };
-        if (cursor_pos.x >= min.x and cursor_pos.x <= max.x and cursor_pos.y >= min.y and cursor_pos.y <= max.y) {
-            return .{ .throw = .{
-                .slot_index = @fromBackingInt(@intCast(i)),
-                .count = if (all) .all else .one,
-            } };
-        }
+    if (hoveredSlot(world, cursor_pos)) |slot| {
+        return .{ .throw = .{ .slot_index = slot, .count = if (all) .all else .one } };
     }
     return null;
 }
 
 /// Given a menu and a slot inside it, returns where it should be positioned
 pub fn getSlotPosForMenu(menu: *const Menu, slot_index: Menu.SlotIndex) Vector2xy(f32) {
-    switch (menu.type) {
+    switch (menu.kind) {
         .player => return getSlotPosForPlayerMenu(menu, slot_index),
         .chest => return getSlotPosForChestMenu(menu, slot_index),
         .hopper => return getSlotPosForHopperMenu(menu, slot_index),
         .dispenser => return getSlotPosForDispenserMenu(menu, slot_index),
-        else => std.debug.panic("TODO", .{}),
+        .crafting_table, .furnace, .anvil, .enchanting_table, .brewing_stand, .beacon, .horse, .villager, .creative_inventory => return getSlotPosForOtherMenu(menu, slot_index),
     }
+}
+
+fn playerSlotPos(slot: Menu.Slot) Vector2xy(f32) {
+    const inventory_index = slot.index_into_backer;
+    const hotbar = inventory_index < 9;
+    const row: f32 = if (hotbar) 0 else @floatFromInt(4 - inventory_index / 9);
+    const col: f32 = @floatFromInt(inventory_index % 9);
+    return .{
+        .x = (col - 4.5) * 0.125,
+        .y = (row - 2) * 0.125 - 0.2 - @as(f32, if (hotbar) 0.05 else 0),
+    };
+}
+
+/// Slot positions for the menus added after the original chest/hopper/dispenser set.
+/// Positions are deliberately expressed in the same compact clip-space grid as the
+/// existing layouts; what matters for the server is that rendering and hit-testing
+/// agree on which slot index is under the cursor.
+fn getSlotPosForOtherMenu(menu: *const Menu, slot_index: Menu.SlotIndex) Vector2xy(f32) {
+    const i: usize = @backingInt(slot_index);
+    const slot = menu.slots[i];
+    if (slot.backer.type == .player) return playerSlotPos(slot);
+
+    const local: usize = slot.index_into_backer;
+    return switch (menu.kind) {
+        .crafting_table => if (i == 0) toPos(2, 0) else toPos((local % 3), local / 3),
+        .furnace => switch (local) {
+            0 => toPos(1, 0), // input
+            1 => toPos(1, 1), // fuel
+            else => toPos(2, 0), // result
+        },
+        .anvil => switch (i) {
+            0 => toPos(1, 0),
+            1 => toPos(1, 1),
+            else => toPos(2, 0),
+        },
+        .enchanting_table => if (local == 0) toPos(1, 0) else toPos(1, 1),
+        .brewing_stand => if (local == 3) toPos(2, 1) else toPos(1, local),
+        .beacon => toPos(2, 0),
+        .horse => if (local == 0) toPos(0, 0) else if (local == 1) toPos(0, 1) else toPos(2 + (local - 2) % 5, (local - 2) / 5),
+        .villager => switch (local) {
+            0 => toPos(1, 0),
+            1 => toPos(1, 1),
+            else => toPos(2, 0),
+        },
+        .creative_inventory => toPos(local % 9, local / 9),
+        else => unreachable,
+    };
 }
 
 fn toPos(col: usize, row: usize) Vector2xy(f32) {
@@ -195,14 +228,17 @@ fn toPos(col: usize, row: usize) Vector2xy(f32) {
 }
 
 pub fn getSlotPosForPlayerMenu(menu: *const Menu, slot_index: Menu.SlotIndex) Vector2xy(f32) {
-    std.debug.assert(menu.type == .player);
+    std.debug.assert(menu.kind == .player);
     const slot = menu.slots[@backingInt(slot_index)];
     switch (slot.backer.type) {
         .player => {
-            if (slot.type == .boots) return .add(toPos(0, 4), .{ .x = 0, .y = 0.05 });
-            if (slot.type == .leggings) return .add(toPos(0, 5), .{ .x = 0, .y = 0.05 });
-            if (slot.type == .chestplate) return .add(toPos(0, 6), .{ .x = 0, .y = 0.05 });
-            if (slot.type == .helmet) return .add(toPos(0, 7), .{ .x = 0, .y = 0.05 });
+            switch (slot.role) {
+                .armor => |armor| {
+                    const row: usize = 12 - @backingInt(armor); // boots(8) -> 4, helmet(5) -> 7
+                    return .add(toPos(0, row), .{ .x = 0, .y = 0.05 });
+                },
+                else => {},
+            }
 
             const inventory_index = slot.index_into_backer;
 
@@ -219,7 +255,7 @@ pub fn getSlotPosForPlayerMenu(menu: *const Menu, slot_index: Menu.SlotIndex) Ve
 }
 
 pub fn getSlotPosForChestMenu(menu: *const Menu, slot_index: Menu.SlotIndex) Vector2xy(f32) {
-    std.debug.assert(menu.type == .chest);
+    std.debug.assert(menu.kind == .chest);
     const slot = menu.slots[@backingInt(slot_index)];
     switch (slot.backer.type) {
         .player => {
@@ -252,7 +288,7 @@ pub fn getSlotPosForChestMenu(menu: *const Menu, slot_index: Menu.SlotIndex) Vec
 }
 
 pub fn getSlotPosForHopperMenu(menu: *const Menu, slot_index: Menu.SlotIndex) Vector2xy(f32) {
-    std.debug.assert(menu.type == .hopper);
+    std.debug.assert(menu.kind == .hopper);
     const slot = menu.slots[@backingInt(slot_index)];
     switch (slot.backer.type) {
         .player => {
@@ -282,7 +318,7 @@ pub fn getSlotPosForHopperMenu(menu: *const Menu, slot_index: Menu.SlotIndex) Ve
 }
 
 pub fn getSlotPosForDispenserMenu(menu: *const Menu, slot_index: Menu.SlotIndex) Vector2xy(f32) {
-    std.debug.assert(menu.type == .dispenser);
+    std.debug.assert(menu.kind == .dispenser);
     const slot = menu.slots[@backingInt(slot_index)];
     switch (slot.backer.type) {
         .player => {
@@ -312,9 +348,40 @@ pub fn getSlotPosForDispenserMenu(menu: *const Menu, slot_index: Menu.SlotIndex)
     }
 }
 
+/// The three enchanting buttons sit to the right of the enchanting grid.
+pub fn enchantButtonAt(cursor_pos: Vector2xy(f32)) ?i8 {
+    for (0..3) |i| {
+        const center_x: f32 = 0.36;
+        const center_y: f32 = -0.24 + @as(f32, @floatFromInt(i)) * 0.1;
+        if (@abs(cursor_pos.x - center_x) <= 0.06 and @abs(cursor_pos.y - center_y) <= 0.04)
+            return @intCast(i);
+    }
+    return null;
+}
+
+/// Returns the slot under the cursor using the same transform as rendering.
+pub fn hoveredSlot(world: *const World, cursor_pos: Vector2xy(f32)) ?Menu.SlotIndex {
+    for (world.getMenu().slots, 0..) |_, i| {
+        const slot_index: Menu.SlotIndex = @fromBackingInt(@intCast(i));
+        if (slotRect(world, slot_index).contains(cursor_pos)) return slot_index;
+    }
+    return null;
+}
+
+/// The action for a mouse release while a stack is held. Presses with an empty
+/// cursor already emitted their action, and drags are finalized by render.zig.
+pub fn onRelease(world: *const World, cursor_pos: Vector2xy(f32), button: World.Screen.MouseButton, shift: bool) ?Menu.Action {
+    const slot = hoveredSlot(world, cursor_pos) orelse {
+        if (isInsideBackground(world, cursor_pos)) return null;
+        return .{ .click = .{ .maybe_slot_index = null, .count = clickCount(button) } };
+    };
+    if (button == .middle) return .{ .clone = .{ .slot_index = slot } };
+    if (shift) return .{ .quick_move = .{ .slot_index = slot } };
+    return .{ .click = .{ .maybe_slot_index = slot, .count = clickCount(button) } };
+}
+
 const std = @import("std");
 
-const glfw = @import("mach-glfw");
 const main = @import("main");
 const render = @import("render");
 const za = @import("zalgebra");

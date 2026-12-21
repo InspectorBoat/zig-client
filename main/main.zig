@@ -113,7 +113,7 @@ pub const Events = struct {
     pub const ChunkUpdate = struct { gpa: std.mem.Allocator, chunk_pos: Vector2xz(i32), chunk: *const World.Chunk, world: *const World };
     pub const BlockUpdate = struct { block_pos: Vector3(i32), world: *const World };
     pub const UnloadChunk = struct { chunk_pos: Vector2xz(i32) };
-    pub const Frame = struct { client: *const Client, input_queue: ?*Client.InputQueue, io: std.Io, gpa: std.mem.Allocator };
+    pub const Frame = struct { client: *Client, input_queue: ?*Client.InputQueue, io: std.Io, gpa: std.mem.Allocator };
     pub const Exit = struct { io: std.Io, gpa: std.mem.Allocator };
 
     pub const listeners = if (build_options.graphics == .headless) .{} else render.event_listeners;

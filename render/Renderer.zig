@@ -351,7 +351,7 @@ pub fn renderFrame(self: *@This(), io: std.Io, gpa: std.mem.Allocator, game: *co
         self.debug_program.uniformMatrix4(0, true, &.{identity.data});
         self.debug_program.uniform1i(16, 0);
 
-        if (game.world.menu_screen_open) {
+        if (game.world.screen == .container) {
             try gui.bufferInventory(self, &game.world, self.item_to_model_lookup, render.window_input.mousePosInClipSpace());
         }
 

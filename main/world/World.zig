@@ -17,7 +17,7 @@ player_inventory_menu: Menu,
 
 menu: union(enum) { player_menu, other: Menu } = .player_menu,
 
-menu_screen_open: bool = false,
+screen: Screen = .none,
 
 crosshair: HitResult = .miss,
 
@@ -27,16 +27,67 @@ mining_state: ?struct {
     face: Direction,
 } = null,
 
+pub const Screen = union(enum) {
+    none,
+    container: Container,
+    sign_editor: SignEditor,
+
+    pub const MouseButton = enum { left, right, middle };
+
+    pub const Container = struct {
+        gesture: Gesture = .{},
+        anvil_text: AnvilText = .{},
+    };
+
+    pub const Gesture = struct {
+        drag_mode: ?Menu.Action.Drag.Mode = null,
+        drag_button: MouseButton = .left,
+        swallow_release: bool = false,
+        pending_collect: ?usize = null,
+        last_click_slot: ?usize = null,
+        last_click_button: MouseButton = .left,
+        last_click_time: f64 = 0,
+    };
+
+    pub const AnvilText = struct {
+        buf: [64]u8 = undefined,
+        len: usize = 0,
+        units: usize = 0,
+    };
+
+    pub const SignEditor = struct {
+        pos: Vector3(i32),
+        lines: [4][384]u8 = undefined,
+        lens: [4]usize = .{ 0, 0, 0, 0 },
+        line: usize = 0,
+
+        pub fn sendUpdate(self: *const @This(), io: std.Io, game: *Client.Game) !void {
+            try game.connection_handle.sendPlayPacket(io, .{ .sign_update = .{
+                .block_pos = self.pos,
+                .lines = self.lines,
+                .lens = self.lens,
+            } });
+        }
+    };
+};
+
 pub fn getMenu(self: *const @This()) *const Menu {
-    if (self.menu == .other) std.debug.assert(self.menu_screen_open);
     return if (self.menu == .player_menu) &self.player_inventory_menu else &self.menu.other;
 }
 pub fn getMenuPtr(self: *@This()) *Menu {
-    if (self.menu == .other) std.debug.assert(self.menu_screen_open);
     return if (self.menu == .player_menu) &self.player_inventory_menu else &self.menu.other;
 }
 pub fn openMenu(self: *@This(), allocator: std.mem.Allocator, menu: @FieldType(@This(), "menu")) void {
-    self.closeMenu(allocator);
+    switch (self.screen) {
+        .container => {
+            if (self.menu == .other) self.menu.other.deinit(allocator);
+            Item.Stack.deinit(allocator, &self.maybe_cursor_stack);
+            self.maybe_cursor_stack = null;
+        },
+        .sign_editor, .none => {
+            if (self.menu == .other) self.menu.other.deinit(allocator);
+        },
+    }
 
     // Holy shit this is a disgusting hack, we need to do things right but whatever
     // TODO: Kill notch for making the client with so many bullshit edge cases
@@ -45,15 +96,23 @@ pub fn openMenu(self: *@This(), allocator: std.mem.Allocator, menu: @FieldType(@
     game.input_manager.movement = .{};
 
     self.menu = menu;
-    self.menu_screen_open = true;
+    self.screen = .{ .container = .{} };
+}
+pub fn openSignEditor(self: *@This(), allocator: std.mem.Allocator, pos: Vector3(i32)) void {
+    if (self.screen == .container) {
+        Item.Stack.deinit(allocator, &self.maybe_cursor_stack);
+        self.maybe_cursor_stack = null;
+    }
+    self.screen = .{ .sign_editor = .{ .pos = pos } };
 }
 pub fn closeMenu(self: *@This(), allocator: std.mem.Allocator) void {
-    if (!self.menu_screen_open) return;
-
     if (self.menu == .other) self.menu.other.deinit(allocator);
 
+    Item.Stack.deinit(allocator, &self.maybe_cursor_stack);
+    self.maybe_cursor_stack = null;
+
     self.menu = .player_menu;
-    self.menu_screen_open = false;
+    self.screen = .none;
 }
 
 pub fn init(
@@ -66,7 +125,7 @@ pub fn init(
     const crafting_inventory: *Inventory = try .init(allocator, .player_crafting, 4);
     const crafting_result_inventory: *Inventory = try .init(allocator, .crafting_result, 1);
 
-    const player_inventory_menu: Menu = try .initPlayerMenu(allocator, main_inventory, crafting_inventory, crafting_result_inventory);
+    const player_inventory_menu: Menu = try Menu.init.player(allocator, main_inventory, crafting_inventory, crafting_result_inventory);
 
     return .{
         .entity_tracker = try .init(allocator),

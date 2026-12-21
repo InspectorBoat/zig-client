@@ -23,8 +23,6 @@ pub fn decode(allocator: std.mem.Allocator, buffer: *S2C.ReadBuffer) !@This() {
 }
 
 pub fn handleOnMainThread(self: *@This(), io: std.Io, allocator: std.mem.Allocator, game: *Client.Game) !void {
-    _ = io;
-
     const menu_type = self.menu_type;
     const menu_network_id: u8 = self.menu_network_id;
     const player_inventory = game.world.main_inventory;
@@ -37,7 +35,10 @@ pub fn handleOnMainThread(self: *@This(), io: std.Io, allocator: std.mem.Allocat
             try Menu.init.trader(allocator, menu_network_id, player_inventory)
         else if (std.mem.eql(u8, menu_type, "EntityHorse"))
             if (game.world.getEntityByNetworkId(self.owner_network_id)) |owner|
-                if (owner.* == .equine) try Menu.init.horse(allocator, menu_network_id, player_inventory, (size -| 2) / 5) else return
+                if (owner.* == .equine)
+                    try Menu.init.horse(allocator, menu_network_id, player_inventory, (size -| 2) / 5, self.owner_network_id) // TODO: FIX
+                else
+                    return
             else
                 return
         else if (size == 0)
@@ -47,8 +48,10 @@ pub fn handleOnMainThread(self: *@This(), io: std.Io, allocator: std.mem.Allocat
                 try Menu.init.enchanting(allocator, menu_network_id, player_inventory)
             else if (std.mem.eql(u8, menu_type, "minecraft:anvil"))
                 try Menu.init.anvil(allocator, menu_network_id, player_inventory)
-            else
-                return
+            else {
+                game.world.getMenuPtr().network_id = menu_network_id;
+                return;
+            }
         else if (std.mem.eql(u8, menu_type, "minecraft:chest"))
             try Menu.init.chest(allocator, menu_network_id, player_inventory, size)
         else if (std.mem.eql(u8, menu_type, "minecraft:hopper"))
@@ -64,6 +67,10 @@ pub fn handleOnMainThread(self: *@This(), io: std.Io, allocator: std.mem.Allocat
         else
             try Menu.init.chest(allocator, menu_network_id, player_inventory, size);
 
+    if (game.world.screen == .sign_editor) {
+        const editor = &game.world.screen.sign_editor;
+        try editor.sendUpdate(io, game);
+    }
     game.world.openMenu(allocator, .{ .other = menu });
 }
 
