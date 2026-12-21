@@ -40,31 +40,15 @@ pub const Client = union(enum) {
         world: World,
         partial_tick: f64 = 0,
         tick_delay: f64 = 0,
-        input_queue: InputQueue = .empty,
         input_manager: InputManager = .{},
 
-        pub fn handleInputOnFrame(self: *@This()) void {
+        pub fn handleRotate(self: *@This(), rotation: Vector2xy(i32)) void {
             const player = &self.world.player;
 
-            while (self.input_queue.on_frame.popFront()) |input| {
-                switch (input) {
-                    .hand => std.debug.panic("Hand action on frame - don't do this! Queue on tick instead", .{}),
-                    .movement => std.debug.panic("Movement action on frame - don't do this! Queue on tick instead", .{}),
-                    .rotate => |rotation| {
-                        player.base.rotation.yaw -= @as(f32, @floatFromInt(rotation.x)) / 5;
-                        player.base.rotation.pitch -= @as(f32, @floatFromInt(rotation.y)) / 5;
+            player.base.rotation.yaw -= @as(f32, @floatFromInt(rotation.x)) / 5;
+            player.base.rotation.pitch -= @as(f32, @floatFromInt(rotation.y)) / 5;
 
-                        player.base.rotation.pitch = @max(@min(90, player.base.rotation.pitch), -90);
-                    },
-                    .inventory => std.debug.panic("Inventory action on frame - don't do this! Queue on tick instead!", .{}),
-                    .open_screen => std.debug.panic("Screen action on frame - don't do this! Queue on tick instead!", .{}),
-                    .close_screen => std.debug.panic("Screen action on frame - don't do this! Queue on tick instead!", .{}),
-                    .menu_button => std.debug.panic("Menu button on frame - don't do this! Queue on tick instead!", .{}),
-                    .char => std.debug.panic("Char input on frame - don't do this! Queue on tick instead!", .{}),
-                    .text_backspace => std.debug.panic("Backspace on frame - don't do this! Queue on tick instead!", .{}),
-                    .sign_row => std.debug.panic("Sign row on frame - don't do this! Queue on tick instead!", .{}),
-                }
-            }
+            player.base.rotation.pitch = @max(@min(90, player.base.rotation.pitch), -90);
         }
 
         pub fn handleInputOnTick(self: *@This(), io: std.Io, allocator: std.mem.Allocator) !void {
@@ -79,165 +63,37 @@ pub const Client = union(enum) {
             // No hand inputs or movements this tick
             // Attack cooldown = 10000
 
-            // TODO: Vanilla processes events in a different order than we do:
-            // They do mouse, then keyboard
-            // while ours can be interleaved (we handle immediately and queue,
-            // vanilla handles on tick)
-            // This is an observable difference, although *technically* it could
-            // also happen on vanilla if you had really weird keybindings
-            // Also, we don't distinguish the menu the input was done on,
-            // So we could do an input on one menu, then have the server open another menu,
-            // then that could cause an OOB
-            // So we need to rethink our approach to handling keybinds,
-            // and probably bring them more in line with vanilla
-
             // Note that it is possible to *open* the inventory
             // and perform another action on the same tick
             const screen_was_open = self.world.screen != .none;
 
             inputs.cooldown.attack -|= 1;
             inputs.cooldown.auto_use -|= 1;
+            inputs.pending = .{};
 
-            var drop_presses: usize, var attack_presses: usize, var use_presses: usize, var pick_presses: usize = .{ 0, 0, 0, 0 };
-            while (self.input_queue.on_tick.popFront()) |queued_input| {
-                switch (queued_input) {
-                    .hand => |hand| {
-                        switch (hand) {
-                            .drop => |drop| switch (drop) {
-                                true => {
-                                    drop_presses += 1;
-                                    inputs.hand.drop = true;
-                                },
-                                false => inputs.hand.attack = false,
-                            },
-                            .attack => |attack| switch (attack) {
-                                true => {
-                                    attack_presses += 1;
-                                    inputs.hand.attack = true;
-                                },
-                                false => inputs.hand.attack = false,
-                            },
-                            .use => |use| switch (use) {
-                                true => {
-                                    use_presses += 1;
-                                    inputs.hand.use = true;
-                                },
-                                false => inputs.hand.use = false,
-                            },
-                            .pick => |pick| switch (pick) {
-                                true => {
-                                    pick_presses += 1;
-                                    inputs.hand.pick = true;
-                                },
-                                false => inputs.hand.pick = false,
-                            },
-                            .hotkey => |hotkey| self.world.player.hotbar_slot = @intCast(hotkey),
-                            .scroll => |scroll| {
-                                self.world.player.hotbar_slot += @intCast(@mod(scroll, 9));
-                                self.world.player.hotbar_slot = @mod(self.world.player.hotbar_slot, 9);
-                            },
-                        }
-                    },
-                    .movement => |movement| {
-                        switch (movement) {
-                            .forward => |forward| inputs.movement.forward = forward,
-                            .left => |left| inputs.movement.left = left,
-                            .right => |right| inputs.movement.right = right,
-                            .back => |back| inputs.movement.back = back,
-                            .jump => |jump| inputs.movement.jump = jump,
-                            .sprint => |sprint| inputs.movement.sprint = sprint,
-                            .sneak => |sneak| inputs.movement.sneak = sneak,
-                        }
-                    },
-                    .close_screen => try interactions.closeScreen(io, allocator, self),
-                    .open_screen => try interactions.openScreen(io, allocator, self),
-                    .inventory => |action| {
-                        if (self.world.screen != .container) continue;
-                        try interactions.click(
-                            io,
-                            allocator,
-                            self,
-                            self.world.getMenuPtr(),
-                            action,
-                        );
-                    },
-                    .menu_button => |button| {
-                        if (self.world.screen == .container and button.button_id >= 0) {
-                            const menu = self.world.getMenu();
-                            if (menu.canClickEnchantButton(&self.world.player, @intCast(button.button_id))) {
-                                try interactions.clickMenuButton(io, self, menu.network_id, button.button_id);
-                            }
-                        }
-                    },
-                    .char => |codepoint| {
-                        if (self.world.screen == .sign_editor) {
-                            const editor = &self.world.screen.sign_editor;
-                            var utf8: [4]u8 = undefined;
-                            const n = std.unicode.utf8Encode(codepoint, &utf8) catch continue;
-                            const line = &editor.lines[editor.line];
-                            const len = &editor.lens[editor.line];
-                            if (len.* + n > line.len) continue;
-                            @memcpy(line[len.*..][0..n], utf8[0..n]);
-                            len.* += n;
-                            continue;
-                        }
-                        if (self.world.screen == .container and self.world.menu == .other and self.world.menu.other.kind == .anvil) {
-                            const text = &self.world.screen.container.anvil_text;
-                            var utf8: [4]u8 = undefined;
-                            const n = std.unicode.utf8Encode(codepoint, &utf8) catch continue;
-                            const units: usize = if (codepoint > 0xFFFF) 2 else 1; // Java UTF-16 length
-                            if (text.units + units > 30) continue;
-                            @memcpy(text.buf[text.len..][0..n], utf8[0..n]);
-                            text.len += n;
-                            text.units += units;
-                            try interactions.sendAnvilName(io, allocator, self, text.buf[0..text.len]);
-                        }
-                    },
-                    .text_backspace => {
-                        if (self.world.screen == .sign_editor) {
-                            const editor = &self.world.screen.sign_editor;
-                            const len = &editor.lens[editor.line];
-                            if (len.* > 0) len.* -= 1;
-                        } else if (self.world.screen == .container and self.world.menu == .other and self.world.menu.other.kind == .anvil) {
-                            const text = &self.world.screen.container.anvil_text;
-                            if (text.len > 0) {
-                                var start = text.len - 1;
-                                while (start > 0 and (text.buf[start] & 0xC0) == 0x80) start -= 1;
-                                const codepoint = std.unicode.utf8Decode(text.buf[start..text.len]) catch 0;
-                                text.units -|= if (codepoint > 0xFFFF) 2 else 1;
-                                text.len = start;
-                                try interactions.sendAnvilName(io, allocator, self, text.buf[0..text.len]);
-                            }
-                        }
-                    },
-                    .sign_row => |delta| {
-                        if (self.world.screen == .sign_editor) {
-                            const editor = &self.world.screen.sign_editor;
-                            editor.line = @intCast(@mod(@as(i32, @intCast(editor.line)) + delta, 4));
-                        }
-                    },
-                    .rotate => std.debug.panic("Rotated on tick - don't do this! Queue on frame instead", .{}),
-                }
-            }
+            // Let the UI layer translate buffered raw window input into
+            // logical game/screen events against the current state.
+            try main.Events.dispatch(main.Events.TickInput, .{
+                .game = self,
+                .io = io,
+                .gpa = allocator,
+            });
 
             if (screen_was_open) {
-                attack_presses = 0;
-                use_presses = 0;
-                pick_presses = 0;
-                drop_presses = 0;
+                inputs.pending = .{};
                 inputs.hand = .{};
                 inputs.movement = .{};
                 inputs.cooldown.attack = 10000;
             }
 
-            for (0..drop_presses) |_| if (inputs.movement.sprint) try interactions.dropEntireStack(io, self) else try interactions.dropSingleItem(io, self);
+            for (0..inputs.pending.drop) |_| if (inputs.movement.sprint) try interactions.dropEntireStack(io, self) else try interactions.dropSingleItem(io, self);
 
             if (player.item_in_use != null) {
                 if (!inputs.hand.use) try interactions.stopUsingItem(io, self, player);
             } else {
-                for (0..attack_presses) |_| try interactions.attack(io, self, player);
-                for (0..use_presses) |_| try interactions.use(io, self, player);
-                for (0..pick_presses) |_| try interactions.pick(io, self, player);
+                for (0..inputs.pending.attack) |_| try interactions.attack(io, self, player);
+                for (0..inputs.pending.use) |_| try interactions.use(io, self, player);
+                for (0..inputs.pending.pick) |_| try interactions.pick(io, self, player);
             }
             if (inputs.hand.use and self.input_manager.cooldown.auto_use == 0 and player.item_in_use == null) {
                 try interactions.use(io, self, player);
@@ -253,6 +109,136 @@ pub const Client = union(enum) {
             }
         }
 
+        pub fn handleHoverSlot(
+            self: *@This(),
+            io: std.Io,
+            allocator: std.mem.Allocator,
+            target: logical_input.PointerTarget,
+        ) !void {
+            const screen_input = @import("screen_input.zig");
+            if (self.world.screen == .container) {
+                try screen_input.handleContainerCursorPos(io, allocator, self, target);
+            }
+        }
+
+        pub fn handleClickSlot(
+            self: *@This(),
+            io: std.Io,
+            allocator: std.mem.Allocator,
+            event: logical_input.ScreenMouseButton,
+        ) !void {
+            const screen_input = @import("screen_input.zig");
+            if (self.world.screen == .container) {
+                try screen_input.handleContainerMouseButton(io, allocator, self, event);
+            }
+        }
+
+        pub fn handleClickButton(self: *@This(), io: std.Io, button_id: i8) !void {
+            const screen_input = @import("screen_input.zig");
+            try screen_input.handleEnchantButton(io, self, button_id);
+        }
+
+        pub fn handleAttack(self: *@This(), pressed: bool) void {
+            const inputs = &self.input_manager;
+            if (pressed) {
+                inputs.pending.attack += 1;
+                inputs.hand.attack = true;
+            } else {
+                inputs.hand.attack = false;
+            }
+        }
+
+        pub fn handleUse(self: *@This(), pressed: bool) void {
+            const inputs = &self.input_manager;
+            if (pressed) {
+                inputs.pending.use += 1;
+                inputs.hand.use = true;
+            } else {
+                inputs.hand.use = false;
+            }
+        }
+
+        pub fn handleHotbarScroll(self: *@This(), scroll: i32) void {
+            const player = &self.world.player;
+            player.hotbar_slot += @intCast(@mod(scroll, 9));
+            player.hotbar_slot = @mod(player.hotbar_slot, 9);
+        }
+
+        pub fn handleTextInput(self: *@This(), io: std.Io, allocator: std.mem.Allocator, codepoint: u21) !void {
+            const screen_input = @import("screen_input.zig");
+            try screen_input.handleChar(io, allocator, self, codepoint);
+        }
+
+        pub fn handleKey(self: *@This(), io: std.Io, allocator: std.mem.Allocator, key_event: logical_input.KeyEvent) !void {
+            const interactions = @import("interactions.zig");
+            const screen_input = @import("screen_input.zig");
+
+            const player = &self.world.player;
+            const inputs = &self.input_manager;
+            const key = key_event.key;
+            const is_press = key_event.action == .press;
+            if (is_press and key == .delete_text and self.world.screen != .none) {
+                try screen_input.handleTextBackspace(io, allocator, self);
+                return;
+            }
+            if (is_press and self.world.screen == .sign_editor) {
+                switch (key) {
+                    .previous_sign_line => {
+                        screen_input.handleSignRow(self, -1);
+                        return;
+                    },
+                    .next_sign_line => {
+                        screen_input.handleSignRow(self, 1);
+                        return;
+                    },
+                    else => {},
+                }
+            }
+            if (self.world.screen == .container) {
+                switch (key) {
+                    .hotbar_1, .hotbar_2, .hotbar_3, .hotbar_4, .hotbar_5, .hotbar_6, .hotbar_7, .hotbar_8, .hotbar_9 => |num| {
+                        if (!is_press) return;
+                        try screen_input.handleContainerHotbarKey(
+                            io,
+                            allocator,
+                            self,
+                            @intCast(@backingInt(num) - @backingInt(logical_input.Key.hotbar_1)),
+                            key_event.hovered_slot,
+                        );
+                        return;
+                    },
+                    .drop => {
+                        if (!is_press) return;
+                        try screen_input.handleContainerDropKey(io, allocator, self, key_event.hovered_slot, key_event.control);
+                        return;
+                    },
+                    else => {},
+                }
+            }
+            switch (key) {
+                .close_screen => if (is_press) try interactions.closeScreen(io, allocator, self),
+                .open_screen => if (is_press) try interactions.openScreen(io, allocator, self),
+                .exit_application => if (is_press) main.signalExit(),
+                .move_forward => inputs.movement.forward = is_press,
+                .move_left => inputs.movement.left = is_press,
+                .move_back => inputs.movement.back = is_press,
+                .move_right => inputs.movement.right = is_press,
+                .jump => inputs.movement.jump = is_press,
+                .sneak => inputs.movement.sneak = is_press,
+                .sprint => inputs.movement.sprint = is_press,
+                .drop => if (is_press) {
+                    inputs.pending.drop += 1;
+                    inputs.hand.drop = true;
+                } else {
+                    inputs.hand.drop = false;
+                },
+                .hotbar_1, .hotbar_2, .hotbar_3, .hotbar_4, .hotbar_5, .hotbar_6, .hotbar_7, .hotbar_8, .hotbar_9 => |num| {
+                    if (is_press) player.hotbar_slot = @intCast(@backingInt(num) - @backingInt(logical_input.Key.hotbar_1));
+                },
+                .delete_text, .previous_sign_line, .next_sign_line => {},
+            }
+        }
+
         pub const InputManager = struct {
             cooldown: struct {
                 attack: usize = 0,
@@ -265,6 +251,12 @@ pub const Client = union(enum) {
                 use: bool = false,
                 pick: bool = false,
                 drop: bool = false,
+            } = .{},
+            pending: struct {
+                drop: usize = 0,
+                attack: usize = 0,
+                use: usize = 0,
+                pick: usize = 0,
             } = .{},
             movement: struct {
                 forward: bool = false,
@@ -284,19 +276,12 @@ pub const Client = union(enum) {
         };
     };
 
-    pub const InputQueue = @import("InputQueue.zig");
     pub const State = std.meta.Tag(@This());
 
     ///Handle inputs, and tick world if necessary
     pub fn updateGame(self: *@This(), io: std.Io) !void {
         switch (self.*) {
             .game => |*game| {
-                {
-                    const zone = main.tracy.Zone.begin(.{ .name = "Handle input on frame", .src = @src(), .color = .light_blue });
-                    defer zone.end();
-                    game.handleInputOnFrame();
-                }
-
                 const ticks_elapsed, game.partial_tick = game.world.tick_timer.advance(io);
                 if (ticks_elapsed == 0) return;
 
@@ -377,7 +362,6 @@ pub const Client = union(enum) {
                 std.log.scoped(.client).info("main thread terminating connection", .{});
                 game.connection_handle.disconnect(io, gpa);
                 game.world.deinit(gpa);
-                game.input_queue.deinit(gpa);
                 self.* = .{ .idle = .{
                     .gpa = gpa,
                 } };
@@ -411,6 +395,9 @@ const std = @import("std");
 
 const main = @import("main");
 
+const logical_input = @import("logical_input.zig");
+
+const Vector2xy = main.Vector2xy;
 const Vector2xz = main.Vector2xz;
 const World = main.World;
 const Connection = main.network.Connection;

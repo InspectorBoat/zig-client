@@ -80,7 +80,6 @@ pub fn main(init: std.process.Init) !void {
             defer zone.end();
             try Events.dispatch(Events.Frame, .{
                 .client = &client,
-                .input_queue = if (client == .game) &client.game.input_queue else null,
                 .io = io,
                 .gpa = init.gpa,
             });
@@ -113,7 +112,8 @@ pub const Events = struct {
     pub const ChunkUpdate = struct { gpa: std.mem.Allocator, chunk_pos: Vector2xz(i32), chunk: *const World.Chunk, world: *const World };
     pub const BlockUpdate = struct { block_pos: Vector3(i32), world: *const World };
     pub const UnloadChunk = struct { chunk_pos: Vector2xz(i32) };
-    pub const Frame = struct { client: *Client, input_queue: ?*Client.InputQueue, io: std.Io, gpa: std.mem.Allocator };
+    pub const Frame = struct { client: *Client, io: std.Io, gpa: std.mem.Allocator };
+    pub const TickInput = struct { game: *Client.Game, io: std.Io, gpa: std.mem.Allocator };
     pub const Exit = struct { io: std.Io, gpa: std.mem.Allocator };
 
     pub const listeners = if (build_options.graphics == .headless) .{} else render.event_listeners;
@@ -148,6 +148,7 @@ pub const tracy = @import("tracy");
 pub const tracy_options = @import("tracy_options");
 
 pub const block = @import("block/block.zig");
+pub const logical_input = @import("client/logical_input.zig");
 pub const Inventory = @import("inventory/Inventory.zig");
 pub const Menu = @import("inventory/Menu.zig");
 pub const math = @import("math/math.zig");

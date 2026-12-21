@@ -90,32 +90,37 @@ const Rect = struct {
     }
 };
 
-/// Hit-test rectangle for a slot, in the same (aspect-corrected) clip space
-/// that the mouse position is reported in.
-fn slotRect(world: *const World, slot_index: Menu.SlotIndex) Rect {
-    const box_size: f32 = 0.11;
-    const window_width: f32 = @floatFromInt(render.window_input.window_size.x);
-    const window_height: f32 = @floatFromInt(render.window_input.window_size.y);
+/// Converts a cursor position from clip space into the aspect-independent
+/// GUI layout space used by slot geometry and hit testing.
+pub fn guiSpaceFromClipSpace(cursor_pos: Vector2xy(f32), window_size: Vector2xy(i32)) Vector2xy(f32) {
+    const window_width: f32 = @floatFromInt(window_size.x);
+    const window_height: f32 = @floatFromInt(window_size.y);
     const aspect_ratio = window_width / window_height;
     const aspect_x: f32 = if (aspect_ratio > 1) aspect_ratio else 1;
     const aspect_y: f32 = if (aspect_ratio < 1) aspect_ratio else 1;
+    return .{
+        .x = cursor_pos.x * aspect_x,
+        .y = cursor_pos.y / aspect_y,
+    };
+}
 
+/// Hit-test rectangle for a slot in GUI layout space.
+fn slotRect(world: *const World, slot_index: Menu.SlotIndex) Rect {
+    const box_size: f32 = 0.11;
     const slot_pos = getSlotPosForMenu(world.getMenu(), slot_index);
     return .{
         .min = .{
-            .x = (slot_pos.x - box_size / 2) / aspect_x,
-            .y = (slot_pos.y - box_size / 2) * aspect_y,
+            .x = slot_pos.x - box_size / 2,
+            .y = slot_pos.y - box_size / 2,
         },
         .max = .{
-            .x = (slot_pos.x + box_size / 2) / aspect_x,
-            .y = (slot_pos.y + box_size / 2) * aspect_y,
+            .x = slot_pos.x + box_size / 2,
+            .y = slot_pos.y + box_size / 2,
         },
     };
 }
 
-/// The area covered by the open menu's slots. Clicks inside it but not on a
-/// slot are no-ops (vanilla slot -1); clicks outside it drop the cursor stack
-/// (vanilla slot -999).
+/// The area covered by the open menu's slots
 pub fn isInsideBackground(world: *const World, cursor_pos: Vector2xy(f32)) bool {
     const menu = world.getMenu();
     if (menu.slots.len == 0) return false;
@@ -128,41 +133,6 @@ pub fn isInsideBackground(world: *const World, cursor_pos: Vector2xy(f32)) bool 
         bounds.max.y = @max(bounds.max.y, rect.max.y);
     }
     return bounds.contains(cursor_pos);
-}
-
-fn clickCount(button: World.Screen.MouseButton) @FieldType(Menu.Action.Click, "count") {
-    return switch (button) {
-        .right => .one_or_half,
-        else => .all,
-    };
-}
-
-/// Emits the action for a left/right/middle press with an empty cursor. Drags
-/// are armed by the caller in render.zig, so they never reach this function.
-pub fn onClick(world: *const World, cursor_pos: Vector2xy(f32), button: World.Screen.MouseButton, shift: bool) ?Menu.Action {
-    if (hoveredSlot(world, cursor_pos)) |slot| {
-        if (button == .middle) return .{ .clone = .{ .slot_index = slot } };
-        if (shift) return .{ .quick_move = .{ .slot_index = slot } };
-        return .{ .click = .{ .maybe_slot_index = slot, .count = clickCount(button) } };
-    }
-    if (isInsideBackground(world, cursor_pos)) return null;
-    return .{ .click = .{ .maybe_slot_index = null, .count = clickCount(button) } };
-}
-
-pub fn onHotbarKey(world: *const World, cursor_pos: Vector2xy(f32), key: u4) ?Menu.Action {
-    // Vanilla only swaps with an empty cursor (InventoryMenuScreen.java:533).
-    if (world.maybe_cursor_stack != null) return null;
-    if (hoveredSlot(world, cursor_pos)) |slot| {
-        return .{ .hotbar_swap = .{ .slot_index = slot, .hotbar_slot = key } };
-    }
-    return null;
-}
-
-pub fn onDropKey(world: *const World, cursor_pos: Vector2xy(f32), all: bool) ?Menu.Action {
-    if (hoveredSlot(world, cursor_pos)) |slot| {
-        return .{ .throw = .{ .slot_index = slot, .count = if (all) .all else .one } };
-    }
-    return null;
 }
 
 /// Given a menu and a slot inside it, returns where it should be positioned
@@ -187,10 +157,6 @@ fn playerSlotPos(slot: Menu.Slot) Vector2xy(f32) {
     };
 }
 
-/// Slot positions for the menus added after the original chest/hopper/dispenser set.
-/// Positions are deliberately expressed in the same compact clip-space grid as the
-/// existing layouts; what matters for the server is that rendering and hit-testing
-/// agree on which slot index is under the cursor.
 fn getSlotPosForOtherMenu(menu: *const Menu, slot_index: Menu.SlotIndex) Vector2xy(f32) {
     const i: usize = @backingInt(slot_index);
     const slot = menu.slots[i];
@@ -348,7 +314,7 @@ pub fn getSlotPosForDispenserMenu(menu: *const Menu, slot_index: Menu.SlotIndex)
     }
 }
 
-/// The three enchanting buttons sit to the right of the enchanting grid.
+/// The three enchanting buttons sit to the right of the enchanting grid in GUI layout space.
 pub fn enchantButtonAt(cursor_pos: Vector2xy(f32)) ?i8 {
     for (0..3) |i| {
         const center_x: f32 = 0.36;
@@ -366,18 +332,6 @@ pub fn hoveredSlot(world: *const World, cursor_pos: Vector2xy(f32)) ?Menu.SlotIn
         if (slotRect(world, slot_index).contains(cursor_pos)) return slot_index;
     }
     return null;
-}
-
-/// The action for a mouse release while a stack is held. Presses with an empty
-/// cursor already emitted their action, and drags are finalized by render.zig.
-pub fn onRelease(world: *const World, cursor_pos: Vector2xy(f32), button: World.Screen.MouseButton, shift: bool) ?Menu.Action {
-    const slot = hoveredSlot(world, cursor_pos) orelse {
-        if (isInsideBackground(world, cursor_pos)) return null;
-        return .{ .click = .{ .maybe_slot_index = null, .count = clickCount(button) } };
-    };
-    if (button == .middle) return .{ .clone = .{ .slot_index = slot } };
-    if (shift) return .{ .quick_move = .{ .slot_index = slot } };
-    return .{ .click = .{ .maybe_slot_index = slot, .count = clickCount(button) } };
 }
 
 const std = @import("std");

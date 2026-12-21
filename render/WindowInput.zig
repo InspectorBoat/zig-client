@@ -1,6 +1,7 @@
 window: glfw.Window,
 
 events: std.Deque(Event),
+raw_queue: raw_input.Queue = .{},
 allocator: std.mem.Allocator,
 keys: std.EnumSet(glfw.Key) = .empty,
 mouse_pos: Vector2xy(f64) = .{ .x = 0, .y = 0 },
@@ -39,6 +40,7 @@ pub fn init(allocator: std.mem.Allocator, window: glfw.Window) @This() {
 
 pub fn deinit(self: *@This()) void {
     self.events.deinit(self.allocator);
+    self.raw_queue.deinit(self.allocator);
 }
 
 pub fn mousePosInClipSpace(self: *const @This()) Vector2xy(f32) {
@@ -234,3 +236,5 @@ const std = @import("std");
 
 const glfw = @import("mach-glfw");
 const Vector2xy = @import("main").Vector2xy;
+
+const raw_input = @import("raw_input.zig");
